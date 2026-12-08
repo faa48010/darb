@@ -1,0 +1,63 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip source (if uploaded as zip)
+        run: |
+          if [ -f Darb-source.zip ]; then
+            unzip -o -q Darb-source.zip -d .
+          fi
+          ls -la
+
+      - name: Select newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XC" ]; then XC=$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1); fi
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          case "$XC" in *Xcode_26*) echo "EXTRA_LD=-weak_framework FoundationModels" >> $GITHUB_ENV ;; *) echo "EXTRA_LD=" >> $GITHUB_ENV ;; esac
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project Darb.xcodeproj -target Darb -configuration Release \
+            -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            OTHER_LDFLAGS="\$(inherited) $EXTRA_LD" \
+            build | tail -200
+
+      - name: Package IPA
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/Release-iphoneos/Darb.app Payload/
+          zip -qry Darb.ipa Payload
+          ls -lh Darb.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Darb-ipa
+          path: Darb.ipa
+
+      - name: Publish as "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest Darb.ipa --title "درب - آخر نسخة" --notes "Build #${{ github.run_number }}"
